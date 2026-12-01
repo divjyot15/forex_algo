@@ -22,6 +22,21 @@ function floorToStep(value, step) {
   return Number((Math.floor((value + Number.EPSILON) / step) * step).toFixed(precision));
 }
 
+export function calculateTradeVolumes(rawLots, cap, volumeStep) {
+  let volume = floorToStep(Math.min(rawLots, cap), volumeStep);
+  let partialVolume = floorToStep(volume * 0.5, volumeStep);
+  let remainingVolume = Number((volume - partialVolume).toFixed(8));
+
+  if (volume < 0.01 || partialVolume < 0.01 || remainingVolume < 0.01) {
+    volume = 0.2;
+    partialVolume = floorToStep(volume * 0.5, volumeStep);
+    remainingVolume = Number((volume - partialVolume).toFixed(8));
+    notifyDiscord(`**Trade volume adjusted to minimum**\nCalculated: ${rawLots} lots | Adjusted: ${volume} lots | Partial: ${partialVolume} lots | Remaining: ${remainingVolume} lots`);
+  }
+
+  return { volume, partialVolume, remainingVolume };
+}
+
 function roundToTick(price, tickSize, direction, role) {
   const scaled = price / tickSize;
   const roundDown = role === "stop" ? direction === "BUY" : direction === "SELL";
@@ -123,15 +138,14 @@ export class LiveTradeManager {
     const riskPerLot = stopDistance * this.specification.contractSize;
     const rawLots = riskAmount / riskPerLot;
     const cap = Math.min(this.maxLots, this.specification.maxVolume);
-    const volume = floorToStep(Math.min(rawLots, cap), this.specification.volumeStep);
-    if (!Number.isFinite(volume) || volume < this.specification.minVolume) {
-      console.warn(`[strategy] Signal rejected: calculated volume ${volume} is below broker minimum ${this.specification.minVolume}.`);
-      notifyDiscord(`**Order rejected: volume below broker minimum**\nCalculated: ${volume} lots | Minimum: ${this.specification.minVolume} lots`);
+    const { volume, partialVolume, remainingVolume } = calculateTradeVolumes(rawLots, cap, this.specification.volumeStep);
+    if (!Number.isFinite(volume) || volume < this.specification.minVolume || volume > cap ||
+      floorToStep(volume, this.specification.volumeStep) !== volume) {
+      console.warn(`[strategy] Signal rejected: volume ${volume} is incompatible with broker or configured limits.`);
+      notifyDiscord(`**Order rejected: invalid volume**\nCalculated: ${volume} lots | Broker minimum: ${this.specification.minVolume} lots | Maximum: ${cap} lots`);
       return null;
     }
 
-    const partialVolume = floorToStep(volume * 0.5, this.specification.volumeStep);
-    const remainingVolume = Number((volume - partialVolume).toFixed(8));
     if (partialVolume < this.specification.minVolume || remainingVolume < this.specification.minVolume) {
       console.warn(`[strategy] Signal rejected: ${volume} lots cannot be split into two broker-valid partial exits.`);
       notifyDiscord(`**Order rejected: volume cannot be split for partial exits**\nCalculated volume: ${volume} lots`);
